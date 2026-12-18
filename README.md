@@ -22,8 +22,32 @@ The SDK has two transports: **TCP** (the terminal's NAPS Pay app listens on port
 
 | Terminal (spec §2) | Connection in the spec | What this SDK supports |
 |---|---|---|
-| Sunmi P2, Sunmi P3, Sunmi P2 Smart PAD | Wi-Fi TCP port 4444, or USB | **TCP**: `new NapsConfig(host: "…")`. USB to a Sunmi has not been tested with this SDK — use Wi-Fi. |
+| Sunmi P2, Sunmi P3, Sunmi P2 Smart PAD | Wi-Fi TCP port 4444, or USB | **TCP**: `new NapsConfig(host: "…")`. **USB serial**: `NapsConfig.Serial()`, identified automatically (see below). USB to a Sunmi was verified on a P2 with the Node SDK, not yet with this SDK. |
 | Ingenico Self 5000, Ingenico Lane 3600 | USB only | **USB serial**: `NapsConfig.Serial(…)`. Port auto-discovery looks for Ingenico's USB vendor id `0x0B00`. The serial transport was developed against an Ingenico Lane/3000; this SDK has not been run on a Self 5000 or Lane 3600 (the Lane 3600 behaviour below was found with the Node SDK). |
+
+**Which terminal is on USB.** The two terminals need different framing: a `!` ends every
+request to an Ingenico, and may crash the payment app of a Sunmi. `NapsConfig.Serial()`
+leaves `device` on `SerialDevice.Auto`, and the client looks at the USB ports when it opens
+the port:
+
+| Seen on USB | Driven as |
+|---|---|
+| Vendor id `0x0B00` | Ingenico |
+| Manufacturer "SUNMI", or vendor id `0x05C6` | Sunmi |
+| Both | Nothing sent: `ConnectionFailed` naming both ports. Set `device` and the port |
+| Neither, but a `usbmodem` / `ttyACM` port | Ingenico, as in earlier versions |
+| A port you named, not identified as a Sunmi | Ingenico, as in earlier versions |
+
+`0x05C6` is Qualcomm's vendor id (the P2's chip maker); phones and laptop 4G modems share it.
+On a machine with one of those, or when the system does not report the port's vendor, set
+the terminal yourself: `NapsConfig.Serial("COM4", device: SerialDevice.Sunmi)`. The SDK does
+not probe the terminal with a test frame to tell them apart: a `!` frame can crash a Sunmi,
+and the only harmless request (TM 009) also crashed the Sunmi's app.
+
+To a Sunmi over USB, requests are framed as over TCP (no terminator) and replies read as
+UTF-8, and the network test is not sent (`"UNSUPPORTED"`). The 32 s wait after opening the
+port and the 3 s between operations described below apply too: the live Sunmi run (Node
+SDK) used them, and it isn't known whether the Sunmi needs them.
 
 **Lane 3600 over USB:** the terminal holds back its answers until about 30 s after the
 port opens, so the first request after opening waits until the port has been open 32 s.
@@ -44,9 +68,11 @@ var net = await client.NetworkTestAsync(); // at app start: ~30 s on a Lane 3600
 // Sunmi over Wi-Fi (TCP 4444). Terminal and register must be on the same network.
 var tcp = new NapsConfig(host: "192.168.1.50");
 
-// Ingenico over USB serial: null port name = auto-discover, or pass "COM5" / "/dev/ttyACM0".
+// USB serial: null port name = auto-discover, or pass "COM5" / "/dev/ttyACM0". The terminal
+// (Ingenico or Sunmi) is identified from the USB ports, or set with `device:`.
 // The first request after the port opens waits until it has been open 32 s (see below).
 var usb = NapsConfig.Serial();
+var sunmiUsb = NapsConfig.Serial("COM4", device: SerialDevice.Sunmi);
 
 // Optional settings (defaults shown).
 var tuned = new NapsConfig(
@@ -246,8 +272,8 @@ with TM 104, the SDK classifies that TM 104 the same way without sending TM 004.
 All of these send one request and read one reply (over TCP each opens its own connection). `registerId`
 and `cashierId` default to `"01"` / `"00001"`.
 
-**Network test (TM 009)** — checks the register → terminal → bank host chain. USB serial
-only: over TCP nothing is sent and `ResponseCode` is `"UNSUPPORTED"`, because the NapsPay
+**Network test (TM 009)** — checks the register → terminal → bank host chain. Ingenico over
+USB only: over TCP, or to a Sunmi over USB, nothing is sent and `ResponseCode` is `"UNSUPPORTED"`, because the NapsPay
 app on Sunmi terminals does not implement TM 009 (it answers 902) and a test frame crashed
 the app on a Sunmi P2. Use `TestConnectionAsync()` to check a TCP terminal is reachable.
 
@@ -315,6 +341,8 @@ Console.WriteLine(reachable ? "Terminal reachable" : "Cannot connect");
 ```csharp
 string[] ports = NapsPayClient.ListPorts();   // every serial port on the machine
 string? ingenico = NapsPayClient.FindPort();  // best Ingenico match, or null
+string? sunmi = NapsPayClient.FindPort(SerialDevice.Sunmi); // manufacturer "SUNMI" or vendor id 0x05C6
+string? auto = NapsPayClient.FindPort(SerialDevice.Auto);   // the port the client would open, or null
 ```
 
 ---
@@ -496,7 +524,8 @@ Timeouts and framing, as implemented:
   both transports) or `?` (v1); both are accepted either way — or after **1 second** of silence,
   because the live terminal sends TM 103/104 without a terminator.
 - Over TCP, requests are sent without a terminator (the Sunmi's NapsPay app did not answer a
-  `!`-terminated frame). Over USB they end with the version's terminator. Force v1 with
+  `!`-terminated frame). Over USB they end with the version's terminator, except to a Sunmi,
+  framed as over TCP. Force v1 with
   `protocolVersion: ProtocolVersion.V1` for a legacy terminal.
 
 ---

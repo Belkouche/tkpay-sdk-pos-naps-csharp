@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented here.
 
+## [1.7.0] — Sunmi over USB, terminal identified automatically
+
+- **Sunmi P2 over USB.** `NapsConfig.Serial(device: SerialDevice.Sunmi)` drives a Sunmi on
+  the USB serial link, ported from the Node SDK 1.4.0: requests framed as over TCP, with no
+  terminator (a `!` may crash its payment app), replies read as UTF-8, and no network test
+  (`NetworkTestAsync` returns `"UNSUPPORTED"` without sending anything). Verified on a live P2
+  with the Node SDK; not yet run on a terminal with this SDK.
+- **The terminal on USB is identified automatically.** `SerialDevice.Auto`, the new default,
+  looks at the USB ports when the port opens: vendor id `0x0B00` is an Ingenico,
+  manufacturer "SUNMI" or vendor id `0x05C6` a Sunmi. With both present it sends nothing
+  and fails naming both ports. With no terminal identified it keeps the earlier behaviour
+  (first `usbmodem`/`ttyACM` port, driven as an Ingenico), and a port given explicitly that is
+  not identified as a Sunmi is still driven as an Ingenico. Set `device` when the machine
+  has another Qualcomm device (`0x05C6`: phones, 4G modems).
+- `PortDiscovery.ListCandidates()` lists the serial ports with their USB vendor id and
+  manufacturer (macOS ioreg, Windows registry filtered to present ports, Linux sysfs);
+  `PortDiscovery.Resolve`, `SelectSunmiPort`, `FindSunmiPort` and
+  `NapsPayClient.FindPort(SerialDevice)` are new. `SerialPortCandidate` has an optional
+  `Manufacturer`. The Ingenico CDC-ACM fallback skips a Sunmi.
+- On Windows with `Auto`, a Lane whose vendor id is not in the registry is no longer
+  guessed as the first COM port: name the port, or set `device: SerialDevice.Ingenico`
+  for the earlier scan.
+
 ## [1.6.0] — Ingenico Lane3600
 
 Ported from the Node SDK after live testing on a Lane3600 over USB.

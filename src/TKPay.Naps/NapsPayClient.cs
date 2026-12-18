@@ -232,7 +232,7 @@ public sealed class NapsPayClient : IAsyncDisposable
     /// Network test / ping (TM=009). Verifies the terminal can reach the NAPS host.
     ///
     /// <para>
-    /// USB serial only. Over TCP nothing is sent and the result has <c>ResponseCode</c>
+    /// Ingenico over USB only. Over TCP, or to a Sunmi over USB, nothing is sent and the result has <c>ResponseCode</c>
     /// <c>"UNSUPPORTED"</c>: the NapsPay app on Sunmi terminals does not implement TM 009 (it
     /// answers TM 101 with CR 902), and a test frame crashed the app on a Sunmi P2. Use
     /// <see cref="TestConnectionAsync"/> to check a TCP terminal is reachable.
@@ -246,12 +246,12 @@ public sealed class NapsPayClient : IAsyncDisposable
         string cashierId = "00001",
         CancellationToken ct = default)
     {
-        if (_config.Transport != TransportType.UsbSerial)
+        if (_config.Transport != TransportType.UsbSerial || await SerialDeviceAsync(ct) == SerialDevice.Sunmi)
             return new NetworkTestResult
             {
                 Success = false,
                 ResponseCode = "UNSUPPORTED",
-                Message = "Network test not supported over TCP (the terminal's payment app does not implement TM 009)"
+                Message = "Network test not supported on a Sunmi (the terminal's payment app does not implement TM 009)"
             };
 
         var fields = await SendManagementAsync(
@@ -381,6 +381,19 @@ public sealed class NapsPayClient : IAsyncDisposable
     /// </summary>
     public static string? FindPort() => PortDiscovery.FindIngenicoPort();
 
+    /// <summary>
+    /// Auto-discover the serial port of an Ingenico Lane/3000 or of a Sunmi over USB, or
+    /// <c>null</c> if none is found. <see cref="SerialDevice.Auto"/> returns the port the client
+    /// would open, or <c>null</c> when none is found or both terminals are present.
+    /// </summary>
+    public static string? FindPort(SerialDevice device)
+    {
+        if (device == SerialDevice.Ingenico) return PortDiscovery.FindIngenicoPort();
+        if (device == SerialDevice.Sunmi) return PortDiscovery.FindSunmiPort();
+        try { return PortDiscovery.Resolve(PortDiscovery.ListCandidates(), null, device).PortName; }
+        catch (InvalidOperationException) { return null; }
+    }
+
     /// <summary>List all available serial ports.</summary>
     public static string[] ListPorts() => PortDiscovery.ListPorts();
 
@@ -411,6 +424,17 @@ public sealed class NapsPayClient : IAsyncDisposable
         _serial ??= new SerialConnection(_config);
         if (!_serial.IsConnected) await _serial.ConnectAsync(ct);
         return new KeptOpenConnection(_serial);
+    }
+
+    /// <summary>
+    /// The terminal on the serial port: the configured one, or for <see cref="SerialDevice.Auto"/>
+    /// the one identified when the port is opened (it opens it if needed; sending nothing).
+    /// </summary>
+    private async Task<SerialDevice> SerialDeviceAsync(CancellationToken ct)
+    {
+        if (_config.SerialDevice != SerialDevice.Auto) return _config.SerialDevice;
+        await using (await OpenAsync(ct)) { }
+        return _serial!.Device;
     }
 
     /// <summary>Lends the shared serial connection to one operation; disposing it keeps the port open.</summary>
