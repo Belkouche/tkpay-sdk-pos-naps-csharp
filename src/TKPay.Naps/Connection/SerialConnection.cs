@@ -6,11 +6,13 @@ using TKPay.Naps.Protocol;
 namespace TKPay.Naps.Connection;
 
 /// <summary>
-/// USB serial connection to an Ingenico Lane/3000 (CDC-ACM).
+/// USB serial connection to an Ingenico Lane/3000 (CDC-ACM), or to a Sunmi P2 over USB.
 ///
-/// Speaks the same NAPS ASCII TLV protocol as the TCP transport. Each request ends
-/// with the resolved terminator ('!' v2, '?' v1), and the response is read until a
-/// terminator or 1 second of silence.
+/// Speaks the same NAPS ASCII TLV protocol as the TCP transport. To an Ingenico each request
+/// ends with the resolved terminator ('!' v2, '?' v1) and reply lengths count bytes; to a Sunmi
+/// requests are framed as over TCP, with no terminator (a '!' may crash its payment app), and
+/// replies are UTF-8 text with lengths in characters. The response is read until a terminator
+/// or 1 second of silence.
 /// </summary>
 internal sealed class SerialConnection : ITerminalConnection
 {
@@ -46,20 +48,35 @@ internal sealed class SerialConnection : ITerminalConnection
     internal SerialConnection(NapsConfig config)
     {
         _config = config;
+        Device = config.SerialDevice;
     }
 
     /// <summary>True while the serial port is open.</summary>
     public bool IsConnected => _port?.IsOpen == true;
 
-    /// <summary>Open the serial port, auto-discovering the Ingenico port if none is configured.</summary>
+    /// <summary>
+    /// Terminal on the port: the configured one, or after <see cref="ConnectAsync"/> the one
+    /// identified when the config says <see cref="SerialDevice.Auto"/>.
+    /// </summary>
+    internal SerialDevice Device { get; private set; }
+
+    /// <summary>Open the serial port, finding the port and the terminal if they are not configured.</summary>
     public Task ConnectAsync(CancellationToken ct = default)
     {
         DisposePort();
 
-        var portName = _config.SerialPortName ?? PortDiscovery.FindIngenicoPort();
-        if (portName == null)
-            throw NapsException.ConnectionFailed(
-                new InvalidOperationException("Ingenico Lane/3000 not found. Check the USB connection."));
+        string portName;
+        try
+        {
+            var candidates = _config.SerialDevice == SerialDevice.Ingenico
+                ? Array.Empty<SerialPortCandidate>() // Ingenico: the port scan of earlier versions
+                : PortDiscovery.ListCandidates();
+            (portName, Device) = PortDiscovery.Resolve(candidates, _config.SerialPortName, _config.SerialDevice);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw NapsException.ConnectionFailed(ex);
+        }
 
         try
         {
@@ -106,8 +123,10 @@ internal sealed class SerialConnection : ITerminalConnection
 
             // --- Send TLV + terminator. The Lane3600 dropped an unterminated TM 003 sent while
             // it was still finishing a sale (no reply, void timed out); terminated frames, as
-            // the Node SDK sends, are taken in that state too. ---
-            var frame = tlvMessage.EndsWith(_config.Terminator.ToString())
+            // the Node SDK sends, are taken in that state too. A Sunmi gets none: a '!' may
+            // crash its payment app. ---
+            var sunmi = Device == SerialDevice.Sunmi;
+            var frame = sunmi || tlvMessage.EndsWith(_config.Terminator.ToString())
                 ? tlvMessage
                 : tlvMessage + _config.Terminator;
             var bytes = Encoding.UTF8.GetBytes(frame);
@@ -123,7 +142,7 @@ internal sealed class SerialConnection : ITerminalConnection
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeout);
 
-            var response = await ReadResponseAsync(_port.BaseStream, cts.Token, ct);
+            var response = await ReadResponseAsync(_port.BaseStream, byteLengths: !sunmi, cts.Token, ct);
             _lastRxUtc = DateTime.UtcNow;
             return response;
         }
@@ -158,10 +177,11 @@ internal sealed class SerialConnection : ITerminalConnection
     /// Read from the serial stream until an end-of-message terminator ('!' or '?',
     /// both accepted regardless of the configured version), or until 1 second of
     /// silence after the first chunk (fallback for partial frames). Response is
-    /// UTF-8; length fields count chars.
+    /// UTF-8; returned with lengths in chars. <paramref name="byteLengths"/>: the reply's lengths
+    /// count bytes (Lane3600) and are rewritten; a Sunmi's already count characters.
     /// </summary>
     private static async Task<string> ReadResponseAsync(
-        Stream stream, CancellationToken outerCt, CancellationToken userCt)
+        Stream stream, bool byteLengths, CancellationToken outerCt, CancellationToken userCt)
     {
 
         const int bufSize = 4096;
@@ -178,7 +198,7 @@ internal sealed class SerialConnection : ITerminalConnection
             throw NapsException.InvalidResponse("Connection closed before response.");
 
         rawBytes.AddRange(buf.Take(count));
-        var done = TlvProtocol.IsCompleteResponse(rawBytes, byteLengths: true);
+        var done = TlvProtocol.IsCompleteResponse(rawBytes, byteLengths);
 
         // Drain remaining chunks with a 1-second inter-chunk silence fallback.
         while (!done)
@@ -195,7 +215,7 @@ internal sealed class SerialConnection : ITerminalConnection
 #endif
                 if (count == 0) break;
                 rawBytes.AddRange(buf.Take(count));
-                done = TlvProtocol.IsCompleteResponse(rawBytes, byteLengths: true);
+                done = TlvProtocol.IsCompleteResponse(rawBytes, byteLengths);
             }
             catch (OperationCanceledException) when (!userCt.IsCancellationRequested)
             {
@@ -207,7 +227,10 @@ internal sealed class SerialConnection : ITerminalConnection
             throw NapsException.InvalidResponse("Empty response from terminal.");
 
         // The Lane3600's lengths count bytes: read byte for byte, then rewrite them in characters.
-        var result = TlvProtocol.ByteLengthsToCharLengths(TlvProtocol.Latin1.GetString(rawBytes.ToArray()));
+        // A Sunmi's count characters, as over TCP.
+        var result = byteLengths
+            ? TlvProtocol.ByteLengthsToCharLengths(TlvProtocol.Latin1.GetString(rawBytes.ToArray()))
+            : Encoding.UTF8.GetString(rawBytes.ToArray());
 
         // The terminator ('!' v2, '?' v1), when present, is left in place: TlvProtocol.Parse
         // stops at it on a field boundary. Stripping by character could cut a frame sent
