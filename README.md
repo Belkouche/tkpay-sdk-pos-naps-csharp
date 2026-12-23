@@ -23,7 +23,7 @@ The SDK has two transports: **TCP** (the terminal's NAPS Pay app listens on port
 | Terminal (spec §2) | Connection in the spec | What this SDK supports |
 |---|---|---|
 | Sunmi P2, Sunmi P3, Sunmi P2 Smart PAD | Wi-Fi TCP port 4444, or USB | **TCP**: `new NapsConfig(host: "…")`. **USB serial**: `NapsConfig.Serial()`, identified automatically (see below). USB to a Sunmi was verified on a P2 with the Node SDK, not yet with this SDK. |
-| Ingenico Self 5000, Ingenico Lane 3600 | USB only | **USB serial**: `NapsConfig.Serial(…)`. Port auto-discovery looks for Ingenico's USB vendor id `0x0B00`. The serial transport was developed against an Ingenico Lane/3000; this SDK has not been run on a Self 5000 or Lane 3600 (the Lane 3600 behaviour below was found with the Node SDK). |
+| Ingenico Self 5000, Ingenico Lane 3600 | USB only | **USB serial**: `NapsConfig.Serial(…)`. Port auto-discovery looks for Ingenico's USB vendor id `0x0B00`. The serial transport was developed against an Ingenico Lane/3000. On a live Lane 3600 over USB, this SDK (1.6.0) ran a network test, a payment and its void (sale 000256, void 000257). Not run on a Self 5000. |
 
 **Which terminal is on USB.** The two terminals need different framing: a `!` ends every
 request to an Ingenico, and may crash the payment app of a Sunmi. `NapsConfig.Serial()`
@@ -186,6 +186,13 @@ What you get back (`PaymentResult`):
 | TM 101 and TM 102 both CR 000 | `true` | `000` | `MerchantReceipt` (TM 101), `CustomerReceipt` (TM 102) |
 | TM 101 declined (e.g. 116 insufficient funds) | `false` | the decline code | `MerchantReceipt` holds the decline slip if the terminal sent one |
 | TM 101 approved but TM 102 refused (e.g. 482, the terminal reversed it) | `false` | the TM 102 code | `MerchantReceipt` only if TM 102 carried one |
+| TM 101 approved but no TM 102 within `ConfirmationTimeout` | `false` | `TIMEOUT` | `MerchantReceipt` (TM 101); `Stan` and `MaskedCardNumber` kept |
+| TM 101 approved without a STAN (nothing can be confirmed) | `false` | `INVALID_RESPONSE` | `MerchantReceipt` (TM 101) |
+
+**Confirmation lost.** When TM 102 never arrives the outcome is unknown, so the payment is
+reported as **declined**, never as approved. Treat the sale as not paid, and check the
+terminal's last ticket with the `Stan` returned (the terminal reverses an unconfirmed payment
+by itself).
 
 Other fields: `Stan` (keep it — you need it to void), `MaskedCardNumber`,
 `CardExpiry` (YYMM; `GetFormattedExpiry()` gives MM/YY), `AuthNumber`, `EntryMode`,
@@ -486,8 +493,8 @@ Operations throw `NapsException` only for transport and protocol problems.
 | `NapsErrorCode` | Thrown when |
 |---|---|
 | `ConnectionFailed` | The TCP connection could not be opened within `Timeout`, the serial port could not be found or opened, or a write failed. |
-| `Timeout` | No reply within `Timeout` (TM 001 and single-request operations) or `ConfirmationTimeout` (TM 002). |
-| `InvalidResponse` | The connection closed before a reply, the reply was empty, or a payment reply lacked the response code or STAN. |
+| `Timeout` | No reply within `Timeout` (TM 001 and single-request operations). A missing TM 102 is not thrown: it returns a declined result with `ResponseCode` `TIMEOUT`. |
+| `InvalidResponse` | The connection closed before a reply, the reply was empty, or a payment reply lacked the response code. |
 
 The other enum values (`PaymentDeclined`, `TerminalDown`, `TransactionNotFound`,
 `AlreadyCancelled`, `UnknownError`) are not thrown by `NapsPayClient` today:
@@ -519,7 +526,8 @@ Timeouts and framing, as implemented:
 - `Timeout` (default **2 minutes**) covers the TCP connect and every first reply,
   including the time the cardholder takes at the terminal.
 - `ConfirmationTimeout` (default **40 seconds**) covers TM 102 and TM 104. For a
-  void, running out of time gives a `Pending` result instead of an exception.
+  payment, running out of time gives a declined result (`TIMEOUT`, `Stan` kept); for a void,
+  a `Pending` result. Neither throws.
 - A reply ends at a terminator on a field boundary — `!` (protocol v2, the default on
   both transports) or `?` (v1); both are accepted either way — or after **1 second** of silence,
   because the live terminal sends TM 103/104 without a terminator.
@@ -586,7 +594,7 @@ copies shown in [Receipts](#receipts-dp-block).
 | `NapsException` `ConnectionFailed` on TCP | Wrong IP, register and terminal on different networks, or NapsPay not running / not idle on the terminal. Check that port 4444 is reachable (`nc -z <ip> 4444`). |
 | `ConnectionFailed` on USB | No serial port found or it is in use. Check the cable and drivers, list ports with `NapsPayClient.ListPorts()`, or pass the port name to `NapsConfig.Serial("COM5")`. |
 | `Timeout` on a payment | Nobody presented a card within `Timeout`, or the terminal is busy on another screen. |
-| `Timeout` after the payment was approved | TM 102 didn't arrive within `ConfirmationTimeout`. The terminal reverses an unconfirmed payment by itself; treat the sale as not paid. |
+| `ResponseCode` `TIMEOUT` on a payment | TM 102 didn't arrive within `ConfirmationTimeout`. The terminal reverses an unconfirmed payment by itself; treat the sale as not paid and check the last ticket with `Stan`. |
 | CR **909** | System failure — terminal or bank host unavailable. On a void, also returned when TM 004 lacks the amount: the SDK echoes TM 103's amount, falling back to `amountCentimes` — always pass it. |
 | CR **302** | Record not found — wrong STAN, or a transaction from another business day. |
 | CR **482** (or **992** on the live terminal) | Already cancelled. On a retry after a pending void, this means the first void went through. |

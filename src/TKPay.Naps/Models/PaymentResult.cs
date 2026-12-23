@@ -136,6 +136,34 @@ public sealed class PaymentResult
             customerReceipt: customerReceipt
         );
 
+    /// <summary>
+    /// Approved at TM 101 but not confirmed (TM 102 lost, or no STAN to confirm): declined, with
+    /// the TM 101 fields and merchant copy kept so the terminal's last ticket can be checked.
+    /// </summary>
+    internal static PaymentResult Unconfirmed(
+        string responseCode, IReadOnlyDictionary<string, string> phase1Fields, string error)
+    {
+        Receipt? merchantReceipt = null;
+        if (phase1Fields.TryGetValue(TlvTags.Dp, out var dp))
+            merchantReceipt = ReceiptParser.Parse(dp, ReceiptType.Merchant);
+
+        return new(
+            success: false,
+            responseCode: responseCode,
+            stan: phase1Fields.GetValueOrDefault(TlvTags.Stan),
+            maskedCardNumber: phase1Fields.GetValueOrDefault(TlvTags.Ncar),
+            cardExpiry: phase1Fields.GetValueOrDefault(TlvTags.Daex),
+            cardholderName: phase1Fields.GetValueOrDefault(TlvTags.Nprt),
+            entryMode: phase1Fields.GetValueOrDefault(TlvTags.Em),
+            authNumber: phase1Fields.GetValueOrDefault(TlvTags.Na),
+            ncai: phase1Fields.GetValueOrDefault(TlvTags.Ncai),
+            sequence: phase1Fields.GetValueOrDefault(TlvTags.Ns),
+            transactionDate: phase1Fields.GetValueOrDefault(TlvTags.Datr),
+            transactionTime: phase1Fields.GetValueOrDefault(TlvTags.Hetr),
+            merchantReceipt: merchantReceipt,
+            error: error);
+    }
+
     internal static PaymentResult Failed(string responseCode, IReadOnlyDictionary<string, string> fields)
     {
         Receipt? declineReceipt = null;

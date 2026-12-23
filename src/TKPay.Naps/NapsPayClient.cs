@@ -75,8 +75,23 @@ public sealed class NapsPayClient : IAsyncDisposable
         if (responseCode != TlvTags.RcApproved)
             return PaymentResult.Failed(responseCode, phase1Fields);
 
+        // Approved but no STAN: no confirmation can be sent, so the terminal reverses the sale.
+        if (string.IsNullOrEmpty(phase1Fields.GetValueOrDefault(TlvTags.Stan)))
+            return PaymentResult.Unconfirmed("INVALID_RESPONSE", phase1Fields, "Approved without a STAN: not confirmed");
+
         // --- Phase 2: Confirmation (same connection, ≤ 40 s) ---
-        var phase2Fields = await SendConfirmationAsync(conn, request, phase1Fields, ct);
+        IReadOnlyDictionary<string, string> phase2Fields;
+        try
+        {
+            phase2Fields = await SendConfirmationAsync(conn, request, phase1Fields, ct);
+        }
+        catch (NapsException ex) when (ex.Code == NapsErrorCode.Timeout)
+        {
+            // No TM 102: the outcome is unknown. Declined, never an approval; the STAN, masked
+            // card and merchant copy are kept so the terminal's last ticket can be checked.
+            return PaymentResult.Unconfirmed("TIMEOUT", phase1Fields,
+                "Confirmation timed out: result unknown, check the terminal's last ticket");
+        }
 
         // The terminal can refuse the confirmation (TM 102): 302 = sale not found,
         // 482 = already cancelled (the terminal auto-reverses). Not an approval.

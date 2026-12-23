@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here.
 
+## [1.8.0] — lost confirmation is declined
+
+- **A payment whose confirmation is lost is declined, not thrown.** When TM 101 is approved
+  and no TM 102 arrives within `ConfirmationTimeout`, `ProcessPaymentAsync` now returns
+  `Success = false`, `ResponseCode = "TIMEOUT"`, with the STAN, masked card number and
+  merchant copy kept so the terminal's last ticket can be checked. It used to throw
+  `NapsException` (`Timeout`), losing the STAN. Never reported as an approval. Same rule as
+  the Node SDK 1.3.1 and the React Native SDK 1.8.0.
+- **Approved without a STAN.** A TM 101 approved without a STAN (no confirmation can be sent)
+  returns `Success = false`, `ResponseCode = "INVALID_RESPONSE"`, and sends no TM 002. It used
+  to throw `NapsException` (`InvalidResponse`).
+- Verified against the emulator (`--mode no_confirm`); not yet run on a terminal.
+
 ## [1.7.0] — Sunmi over USB, terminal identified automatically
 
 - **Sunmi P2 over USB.** `NapsConfig.Serial(device: SerialDevice.Sunmi)` drives a Sunmi on

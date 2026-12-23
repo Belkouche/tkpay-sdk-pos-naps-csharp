@@ -380,6 +380,44 @@ public class NapsPay544FlowTests
         Assert.Equal("123456", result.Stan);
     }
 
+    [Fact]
+    public async Task ProcessPaymentAsync_Lost102_IsDeclinedWithStanAndMerchantCopy()
+    {
+        // TM 101 approved, then the terminal never answers TM 002.
+        var (port, requests) = StartTerminal(frame =>
+            TlvProtocol.Parse(frame)[TlvTags.Tm] == "001"
+                ? F("001", "101") + F("004", "000001") + F("013", "000") + F("008", "123456")
+                  + F("007", "516794******3315") + F("010", Receipt)
+                : null);
+
+        var result = await Client(port, confirmationTimeout: TimeSpan.FromSeconds(1)).ProcessPaymentAsync(
+            new PaymentRequest(amount: 150.00m, registerId: "01", cashierId: "00001"));
+
+        Assert.False(result.IsApproved());
+        Assert.False(result.Success);
+        Assert.Equal("TIMEOUT", result.ResponseCode);
+        Assert.Equal("123456", result.Stan);
+        Assert.Equal("516794******3315", result.MaskedCardNumber);
+        Assert.NotNull(result.MerchantReceipt);
+        Assert.Null(result.CustomerReceipt);
+        Assert.Contains("last ticket", result.Error);
+        Assert.Equal(2, (await requests).Count); // TM 001 and TM 002 were sent
+    }
+
+    [Fact]
+    public async Task ProcessPaymentAsync_ApprovedWithoutStan_IsDeclined_NothingConfirmed()
+    {
+        var (port, requests) = StartTerminal(_ => F("001", "101") + F("004", "000001") + F("013", "000"));
+
+        var result = await Client(port).ProcessPaymentAsync(
+            new PaymentRequest(amount: 150.00m, registerId: "01", cashierId: "00001"));
+
+        Assert.False(result.Success);
+        Assert.Equal("INVALID_RESPONSE", result.ResponseCode);
+        var frames = await requests;
+        Assert.Single(frames); // no TM 002
+    }
+
     // -------------------------------------------------------------------------
     // Duplicate receipt by STAN (TM 008)
     // -------------------------------------------------------------------------
