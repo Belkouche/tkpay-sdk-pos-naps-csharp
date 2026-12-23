@@ -85,12 +85,14 @@ public sealed class NapsPayClient : IAsyncDisposable
         {
             phase2Fields = await SendConfirmationAsync(conn, request, phase1Fields, ct);
         }
-        catch (NapsException ex) when (ex.Code == NapsErrorCode.Timeout)
+        catch (NapsException ex)
         {
-            // No TM 102: the outcome is unknown. Declined, never an approval; the STAN, masked
-            // card and merchant copy are kept so the terminal's last ticket can be checked.
+            // No TM 102 (timeout, connection lost or reset, unreadable reply): the outcome is
+            // unknown. Declined, never an approval; the STAN, masked card and merchant copy are
+            // kept so the terminal's last ticket can be checked.
+            var cause = ex.Code == NapsErrorCode.Timeout ? "timed out" : $"not received: {ex.Code}";
             return PaymentResult.Unconfirmed("TIMEOUT", phase1Fields,
-                "Confirmation timed out: result unknown, check the terminal's last ticket");
+                $"Confirmation {cause}: result unknown, check the terminal's last ticket");
         }
 
         // The terminal can refuse the confirmation (TM 102): 302 = sale not found,

@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here.
 
+## [1.8.1] — confirmation lost on a dropped connection
+
+- **A payment whose confirmation fails for any reason is declined with its STAN.** 1.8.0
+  returned the declined `TIMEOUT` result only when TM 102 timed out. When the terminal closed or
+  reset the connection after TM 002, or sent an unreadable reply, `ProcessPaymentAsync` still
+  threw `NapsException` and the STAN was lost. Every such error after an approved TM 101 now
+  returns `Success = false`, `ResponseCode = "TIMEOUT"`, with the STAN, masked card and merchant
+  copy, and `Error` names the cause. Never reported as an approval. A cancelled
+  `CancellationToken` still throws.
+
 ## [1.8.0] — lost confirmation is declined
 
 - **A payment whose confirmation is lost is declined, not thrown.** When TM 101 is approved

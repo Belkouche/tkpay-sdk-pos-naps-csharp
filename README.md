@@ -186,7 +186,7 @@ What you get back (`PaymentResult`):
 | TM 101 and TM 102 both CR 000 | `true` | `000` | `MerchantReceipt` (TM 101), `CustomerReceipt` (TM 102) |
 | TM 101 declined (e.g. 116 insufficient funds) | `false` | the decline code | `MerchantReceipt` holds the decline slip if the terminal sent one |
 | TM 101 approved but TM 102 refused (e.g. 482, the terminal reversed it) | `false` | the TM 102 code | `MerchantReceipt` only if TM 102 carried one |
-| TM 101 approved but no TM 102 within `ConfirmationTimeout` | `false` | `TIMEOUT` | `MerchantReceipt` (TM 101); `Stan` and `MaskedCardNumber` kept |
+| TM 101 approved but no TM 102 (no reply within `ConfirmationTimeout`, connection lost or reset) | `false` | `TIMEOUT` | `MerchantReceipt` (TM 101); `Stan` and `MaskedCardNumber` kept |
 | TM 101 approved without a STAN (nothing can be confirmed) | `false` | `INVALID_RESPONSE` | `MerchantReceipt` (TM 101) |
 
 **Confirmation lost.** When TM 102 never arrives the outcome is unknown, so the payment is
@@ -493,7 +493,7 @@ Operations throw `NapsException` only for transport and protocol problems.
 | `NapsErrorCode` | Thrown when |
 |---|---|
 | `ConnectionFailed` | The TCP connection could not be opened within `Timeout`, the serial port could not be found or opened, or a write failed. |
-| `Timeout` | No reply within `Timeout` (TM 001 and single-request operations). A missing TM 102 is not thrown: it returns a declined result with `ResponseCode` `TIMEOUT`. |
+| `Timeout` | No reply within `Timeout` (TM 001 and single-request operations). A missing TM 102 is not thrown: any error after an approved TM 101 returns a declined result with `ResponseCode` `TIMEOUT`. |
 | `InvalidResponse` | The connection closed before a reply, the reply was empty, or a payment reply lacked the response code. |
 
 The other enum values (`PaymentDeclined`, `TerminalDown`, `TransactionNotFound`,

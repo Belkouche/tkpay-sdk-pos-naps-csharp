@@ -405,6 +405,36 @@ public class NapsPay544FlowTests
     }
 
     [Fact]
+    public async Task ProcessPaymentAsync_ConnectionClosedAfter002_IsDeclinedWithStan()
+    {
+        // TM 101 approved; the terminal closes the connection on TM 002 instead of answering.
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var terminal = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            var stream = client.GetStream();
+            var buf = new byte[4096];
+            await stream.ReadAsync(buf, 0, buf.Length); // TM 001
+            var tm101 = Encoding.UTF8.GetBytes(
+                F("001", "101") + F("004", "000001") + F("013", "000") + F("008", "123456") + "!");
+            await stream.WriteAsync(tm101, 0, tm101.Length);
+            await stream.ReadAsync(buf, 0, buf.Length); // TM 002, then close without a reply
+            listener.Stop();
+        });
+
+        var result = await Client(port).ProcessPaymentAsync(
+            new PaymentRequest(amount: 150.00m, registerId: "01", cashierId: "00001"));
+        await terminal;
+
+        Assert.False(result.IsApproved());
+        Assert.Equal("TIMEOUT", result.ResponseCode);
+        Assert.Equal("123456", result.Stan);
+        Assert.Contains("last ticket", result.Error);
+    }
+
+    [Fact]
     public async Task ProcessPaymentAsync_ApprovedWithoutStan_IsDeclined_NothingConfirmed()
     {
         var (port, requests) = StartTerminal(_ => F("001", "101") + F("004", "000001") + F("013", "000"));
