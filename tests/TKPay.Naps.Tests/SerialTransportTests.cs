@@ -196,3 +196,167 @@ public class SerialReadyWaitTests
     public void IsPhase2_OnlyForPaymentAndVoidConfirmations(string frame, bool expected) =>
         Assert.Equal(expected, SerialConnection.IsPhase2(frame));
 }
+
+public class SunmiUsbDiscoveryTests
+{
+    private static readonly SerialPortCandidate Lane = new("COM3", PortDiscovery.IngenicoVendorId);
+    private static readonly SerialPortCandidate P2 = new("COM4", PortDiscovery.SunmiVendorId, "SUNMI");
+
+    [Fact]
+    public void SunmiVendorId_Is05C6() => Assert.Equal(0x05C6, PortDiscovery.SunmiVendorId);
+
+    [Fact]
+    public void SelectSunmiPort_PrefersManufacturerOverVendorId()
+    {
+        var candidates = new[]
+        {
+            new SerialPortCandidate("COM5", PortDiscovery.SunmiVendorId, "Qualcomm"),
+            new SerialPortCandidate("COM6", null, "SUNMI"),
+        };
+        Assert.Equal("COM6", PortDiscovery.SelectSunmiPort(candidates));
+    }
+
+    [Fact]
+    public void SelectSunmiPort_NoFallbackToOtherPorts()
+    {
+        Assert.Null(PortDiscovery.SelectSunmiPort(new[] { Lane, new SerialPortCandidate("/dev/ttyACM0", null) }));
+    }
+
+    [Fact]
+    public void SelectIngenicoPort_CdcFallbackSkipsSunmi()
+    {
+        var candidates = new[]
+        {
+            new SerialPortCandidate("/dev/cu.usbmodem1201", PortDiscovery.SunmiVendorId, "SUNMI"),
+            new SerialPortCandidate("/dev/cu.usbmodem1401", null),
+        };
+        Assert.Equal("/dev/cu.usbmodem1401", PortDiscovery.SelectIngenicoPort(candidates));
+    }
+
+    [Fact]
+    public void Auto_OnlySunmi_PicksSunmi()
+    {
+        Assert.Equal(("COM4", SerialDevice.Sunmi), PortDiscovery.Resolve(new[] { P2 }, null, SerialDevice.Auto));
+    }
+
+    [Fact]
+    public void Auto_OnlyLane_PicksIngenico()
+    {
+        Assert.Equal(("COM3", SerialDevice.Ingenico), PortDiscovery.Resolve(new[] { Lane }, null, SerialDevice.Auto));
+    }
+
+    [Fact]
+    public void Auto_BothTerminals_FailsNamingBoth()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => PortDiscovery.Resolve(new[] { Lane, P2 }, null, SerialDevice.Auto));
+        Assert.Contains("COM3", ex.Message);
+        Assert.Contains("COM4", ex.Message);
+    }
+
+    [Fact]
+    public void Auto_UnidentifiedCdcPort_IsIngenico()
+    {
+        Assert.Equal(("/dev/ttyACM0", SerialDevice.Ingenico),
+            PortDiscovery.Resolve(new[] { new SerialPortCandidate("/dev/ttyACM0", null) }, null, SerialDevice.Auto));
+    }
+
+    [Fact]
+    public void Auto_NothingFound_FailsListingPorts()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => PortDiscovery.Resolve(new[] { new SerialPortCandidate("COM1", null) }, null, SerialDevice.Auto));
+        Assert.Contains("COM1", ex.Message);
+    }
+
+    [Fact]
+    public void Auto_ExplicitPort_IdentifiedAsSunmi()
+    {
+        Assert.Equal(("com4", SerialDevice.Sunmi), PortDiscovery.Resolve(new[] { Lane, P2 }, "com4", SerialDevice.Auto));
+    }
+
+    [Fact]
+    public void Auto_ExplicitPort_NotIdentified_IsIngenico()
+    {
+        Assert.Equal(("COM9", SerialDevice.Ingenico), PortDiscovery.Resolve(new[] { P2 }, "COM9", SerialDevice.Auto));
+    }
+
+    [Fact]
+    public void ExplicitSunmi_KeepsDeviceAndPort()
+    {
+        Assert.Equal(("COM7", SerialDevice.Sunmi), PortDiscovery.Resolve(new[] { Lane }, "COM7", SerialDevice.Sunmi));
+        Assert.Equal(("COM4", SerialDevice.Sunmi), PortDiscovery.Resolve(new[] { Lane, P2 }, null, SerialDevice.Sunmi));
+    }
+
+    [Fact]
+    public void ExplicitSunmi_NotFound_Fails()
+    {
+        Assert.Throws<InvalidOperationException>(() => PortDiscovery.Resolve(new[] { Lane }, null, SerialDevice.Sunmi));
+    }
+
+    [Fact]
+    public void ParseIoreg_TakesVendorOfTheUsbDeviceAboveThePort()
+    {
+        // Shape of `ioreg -r -c IOUSBHostDevice -l -w0`: interfaces repeat idVendor, the callout
+        // device sits several levels below the USB device.
+        const string ioreg = """
++-o SUNMI P2@01100000  <class IOUSBHostDevice, id 0x100001234, registered, matched, active, busy 0 (5 ms), retain 30>
+  | {
+  |   "idProduct" = 36895
+  |   "USB Vendor Name" = "SUNMI"
+  |   "idVendor" = 1478
+  | }
+  | 
+  +-o IOUSBHostInterface@0  <class IOUSBHostInterface, id 0x100001235, registered, matched, active, busy 0 (1 ms), retain 8>
+  | | {
+  | |   "idVendor" = 1478
+  | | }
+  | | 
+  | +-o AppleUSBACMControl  <class AppleUSBACMControl, id 0x100001236, !registered, !matched, active, busy 0, retain 5>
+  +-o IOUSBHostInterface@1  <class IOUSBHostInterface, id 0x100001237, registered, matched, active, busy 0 (1 ms), retain 8>
+    +-o AppleUSBACMData  <class AppleUSBACMData, id 0x100001238, registered, matched, active, busy 0 (0 ms), retain 7>
+      +-o IOSerialBSDClient  <class IOSerialBSDClient, id 0x100001239, registered, matched, active, busy 0 (0 ms), retain 5>
+          {
+            "IOCalloutDevice" = "/dev/cu.usbmodem1201"
+            "IODialinDevice" = "/dev/tty.usbmodem1201"
+          }
+          
++-o Lane/3000@01200000  <class IOUSBHostDevice, id 0x100002234, registered, matched, active, busy 0 (5 ms), retain 30>
+  | {
+  |   "USB Vendor Name" = "INGENICO"
+  |   "idVendor" = 2816
+  | }
+  | 
+  +-o IOUSBHostInterface@1  <class IOUSBHostInterface, id 0x100002237, registered, matched, active, busy 0 (1 ms), retain 8>
+    +-o AppleUSBACMData  <class AppleUSBACMData, id 0x100002238, registered, matched, active, busy 0 (0 ms), retain 7>
+      +-o IOSerialBSDClient  <class IOSerialBSDClient, id 0x100002239, registered, matched, active, busy 0 (0 ms), retain 5>
+          {
+            "IOCalloutDevice" = "/dev/cu.usbmodem1401"
+          }
+""";
+        var ports = PortDiscovery.ParseIoreg(ioreg);
+        Assert.Equal(
+            new[]
+            {
+                new SerialPortCandidate("/dev/cu.usbmodem1201", 0x05C6, "SUNMI"),
+                new SerialPortCandidate("/dev/cu.usbmodem1401", 0x0B00, "INGENICO"),
+            },
+            ports);
+    }
+
+    [Fact]
+    public void Serial_DefaultsToAuto()
+    {
+        Assert.Equal(SerialDevice.Auto, NapsConfig.Serial().SerialDevice);
+        Assert.Equal(SerialDevice.Sunmi, NapsConfig.Serial("COM4", device: SerialDevice.Sunmi).SerialDevice);
+    }
+
+    [Fact]
+    public async Task NetworkTest_Sunmi_SendsNothing()
+    {
+        // No port COM404 exists: a frame sent would fail to connect, not return UNSUPPORTED.
+        await using var client = new NapsPayClient(NapsConfig.Serial("COM404", device: SerialDevice.Sunmi));
+        var result = await client.NetworkTestAsync();
+        Assert.Equal("UNSUPPORTED", result.ResponseCode);
+    }
+}

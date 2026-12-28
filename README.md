@@ -22,8 +22,32 @@ The SDK has two transports: **TCP** (the terminal's NAPS Pay app listens on port
 
 | Terminal (spec §2) | Connection in the spec | What this SDK supports |
 |---|---|---|
-| Sunmi P2, Sunmi P3, Sunmi P2 Smart PAD | Wi-Fi TCP port 4444, or USB | **TCP**: `new NapsConfig(host: "…")`. USB to a Sunmi has not been tested with this SDK — use Wi-Fi. |
-| Ingenico Self 5000, Ingenico Lane 3600 | USB only | **USB serial**: `NapsConfig.Serial(…)`. Port auto-discovery looks for Ingenico's USB vendor id `0x0B00`. The serial transport was developed against an Ingenico Lane/3000; this SDK has not been run on a Self 5000 or Lane 3600 (the Lane 3600 behaviour below was found with the Node SDK). |
+| Sunmi P2, Sunmi P3, Sunmi P2 Smart PAD | Wi-Fi TCP port 4444, or USB | **TCP**: `new NapsConfig(host: "…")`. **USB serial**: `NapsConfig.Serial()`, identified automatically (see below). USB to a Sunmi was verified on a P2 with the Node SDK, not yet with this SDK. |
+| Ingenico Self 5000, Ingenico Lane 3600 | USB only | **USB serial**: `NapsConfig.Serial(…)`. Port auto-discovery looks for Ingenico's USB vendor id `0x0B00`. The serial transport was developed against an Ingenico Lane/3000. On a live Lane 3600 over USB, this SDK (1.6.0) ran a network test, a payment and its void (sale 000256, void 000257). Not run on a Self 5000. |
+
+**Which terminal is on USB.** The two terminals need different framing: a `!` ends every
+request to an Ingenico, and may crash the payment app of a Sunmi. `NapsConfig.Serial()`
+leaves `device` on `SerialDevice.Auto`, and the client looks at the USB ports when it opens
+the port:
+
+| Seen on USB | Driven as |
+|---|---|
+| Vendor id `0x0B00` | Ingenico |
+| Manufacturer "SUNMI", or vendor id `0x05C6` | Sunmi |
+| Both | Nothing sent: `ConnectionFailed` naming both ports. Set `device` and the port |
+| Neither, but a `usbmodem` / `ttyACM` port | Ingenico, as in earlier versions |
+| A port you named, not identified as a Sunmi | Ingenico, as in earlier versions |
+
+`0x05C6` is Qualcomm's vendor id (the P2's chip maker); phones and laptop 4G modems share it.
+On a machine with one of those, or when the system does not report the port's vendor, set
+the terminal yourself: `NapsConfig.Serial("COM4", device: SerialDevice.Sunmi)`. The SDK does
+not probe the terminal with a test frame to tell them apart: a `!` frame can crash a Sunmi,
+and the only harmless request (TM 009) also crashed the Sunmi's app.
+
+To a Sunmi over USB, requests are framed as over TCP (no terminator) and replies read as
+UTF-8, and the network test is not sent (`"UNSUPPORTED"`). The 32 s wait after opening the
+port and the 3 s between operations described below apply too: the live Sunmi run (Node
+SDK) used them, and it isn't known whether the Sunmi needs them.
 
 **Lane 3600 over USB:** the terminal holds back its answers until about 30 s after the
 port opens, so the first request after opening waits until the port has been open 32 s.
@@ -44,9 +68,11 @@ var net = await client.NetworkTestAsync(); // at app start: ~30 s on a Lane 3600
 // Sunmi over Wi-Fi (TCP 4444). Terminal and register must be on the same network.
 var tcp = new NapsConfig(host: "192.168.1.50");
 
-// Ingenico over USB serial: null port name = auto-discover, or pass "COM5" / "/dev/ttyACM0".
+// USB serial: null port name = auto-discover, or pass "COM5" / "/dev/ttyACM0". The terminal
+// (Ingenico or Sunmi) is identified from the USB ports, or set with `device:`.
 // The first request after the port opens waits until it has been open 32 s (see below).
 var usb = NapsConfig.Serial();
+var sunmiUsb = NapsConfig.Serial("COM4", device: SerialDevice.Sunmi);
 
 // Optional settings (defaults shown).
 var tuned = new NapsConfig(
@@ -160,6 +186,13 @@ What you get back (`PaymentResult`):
 | TM 101 and TM 102 both CR 000 | `true` | `000` | `MerchantReceipt` (TM 101), `CustomerReceipt` (TM 102) |
 | TM 101 declined (e.g. 116 insufficient funds) | `false` | the decline code | `MerchantReceipt` holds the decline slip if the terminal sent one |
 | TM 101 approved but TM 102 refused (e.g. 482, the terminal reversed it) | `false` | the TM 102 code | `MerchantReceipt` only if TM 102 carried one |
+| TM 101 approved but no TM 102 (no reply within `ConfirmationTimeout`, connection lost or reset) | `false` | `TIMEOUT` | `MerchantReceipt` (TM 101); `Stan` and `MaskedCardNumber` kept |
+| TM 101 approved without a STAN (nothing can be confirmed) | `false` | `INVALID_RESPONSE` | `MerchantReceipt` (TM 101) |
+
+**Confirmation lost.** When TM 102 never arrives the outcome is unknown, so the payment is
+reported as **declined**, never as approved. Treat the sale as not paid, and check the
+terminal's last ticket with the `Stan` returned (the terminal reverses an unconfirmed payment
+by itself).
 
 Other fields: `Stan` (keep it — you need it to void), `MaskedCardNumber`,
 `CardExpiry` (YYMM; `GetFormattedExpiry()` gives MM/YY), `AuthNumber`, `EntryMode`,
@@ -246,8 +279,8 @@ with TM 104, the SDK classifies that TM 104 the same way without sending TM 004.
 All of these send one request and read one reply (over TCP each opens its own connection). `registerId`
 and `cashierId` default to `"01"` / `"00001"`.
 
-**Network test (TM 009)** — checks the register → terminal → bank host chain. USB serial
-only: over TCP nothing is sent and `ResponseCode` is `"UNSUPPORTED"`, because the NapsPay
+**Network test (TM 009)** — checks the register → terminal → bank host chain. Ingenico over
+USB only: over TCP, or to a Sunmi over USB, nothing is sent and `ResponseCode` is `"UNSUPPORTED"`, because the NapsPay
 app on Sunmi terminals does not implement TM 009 (it answers 902) and a test frame crashed
 the app on a Sunmi P2. Use `TestConnectionAsync()` to check a TCP terminal is reachable.
 
@@ -315,6 +348,8 @@ Console.WriteLine(reachable ? "Terminal reachable" : "Cannot connect");
 ```csharp
 string[] ports = NapsPayClient.ListPorts();   // every serial port on the machine
 string? ingenico = NapsPayClient.FindPort();  // best Ingenico match, or null
+string? sunmi = NapsPayClient.FindPort(SerialDevice.Sunmi); // manufacturer "SUNMI" or vendor id 0x05C6
+string? auto = NapsPayClient.FindPort(SerialDevice.Auto);   // the port the client would open, or null
 ```
 
 ---
@@ -458,8 +493,8 @@ Operations throw `NapsException` only for transport and protocol problems.
 | `NapsErrorCode` | Thrown when |
 |---|---|
 | `ConnectionFailed` | The TCP connection could not be opened within `Timeout`, the serial port could not be found or opened, or a write failed. |
-| `Timeout` | No reply within `Timeout` (TM 001 and single-request operations) or `ConfirmationTimeout` (TM 002). |
-| `InvalidResponse` | The connection closed before a reply, the reply was empty, or a payment reply lacked the response code or STAN. |
+| `Timeout` | No reply within `Timeout` (TM 001 and single-request operations). A missing TM 102 is not thrown: any error after an approved TM 101 returns a declined result with `ResponseCode` `TIMEOUT`. |
+| `InvalidResponse` | The connection closed before a reply, the reply was empty, or a payment reply lacked the response code. |
 
 The other enum values (`PaymentDeclined`, `TerminalDown`, `TransactionNotFound`,
 `AlreadyCancelled`, `UnknownError`) are not thrown by `NapsPayClient` today:
@@ -491,12 +526,14 @@ Timeouts and framing, as implemented:
 - `Timeout` (default **2 minutes**) covers the TCP connect and every first reply,
   including the time the cardholder takes at the terminal.
 - `ConfirmationTimeout` (default **40 seconds**) covers TM 102 and TM 104. For a
-  void, running out of time gives a `Pending` result instead of an exception.
+  payment, running out of time gives a declined result (`TIMEOUT`, `Stan` kept); for a void,
+  a `Pending` result. Neither throws.
 - A reply ends at a terminator on a field boundary — `!` (protocol v2, the default on
   both transports) or `?` (v1); both are accepted either way — or after **1 second** of silence,
   because the live terminal sends TM 103/104 without a terminator.
 - Over TCP, requests are sent without a terminator (the Sunmi's NapsPay app did not answer a
-  `!`-terminated frame). Over USB they end with the version's terminator. Force v1 with
+  `!`-terminated frame). Over USB they end with the version's terminator, except to a Sunmi,
+  framed as over TCP. Force v1 with
   `protocolVersion: ProtocolVersion.V1` for a legacy terminal.
 
 ---
@@ -557,7 +594,7 @@ copies shown in [Receipts](#receipts-dp-block).
 | `NapsException` `ConnectionFailed` on TCP | Wrong IP, register and terminal on different networks, or NapsPay not running / not idle on the terminal. Check that port 4444 is reachable (`nc -z <ip> 4444`). |
 | `ConnectionFailed` on USB | No serial port found or it is in use. Check the cable and drivers, list ports with `NapsPayClient.ListPorts()`, or pass the port name to `NapsConfig.Serial("COM5")`. |
 | `Timeout` on a payment | Nobody presented a card within `Timeout`, or the terminal is busy on another screen. |
-| `Timeout` after the payment was approved | TM 102 didn't arrive within `ConfirmationTimeout`. The terminal reverses an unconfirmed payment by itself; treat the sale as not paid. |
+| `ResponseCode` `TIMEOUT` on a payment | TM 102 didn't arrive within `ConfirmationTimeout`. The terminal reverses an unconfirmed payment by itself; treat the sale as not paid and check the last ticket with `Stan`. |
 | CR **909** | System failure — terminal or bank host unavailable. On a void, also returned when TM 004 lacks the amount: the SDK echoes TM 103's amount, falling back to `amountCentimes` — always pass it. |
 | CR **302** | Record not found — wrong STAN, or a transaction from another business day. |
 | CR **482** (or **992** on the live terminal) | Already cancelled. On a retry after a pending void, this means the first void went through. |
